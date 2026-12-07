@@ -1,0 +1,254 @@
+package com.vtv.grid;
+
+import android.content.Context;
+import android.view.TextureView;
+import android.view.View;
+
+import com.google.android.exoplayer2.C;
+import com.google.android.exoplayer2.ExoPlayer;
+import com.google.android.exoplayer2.Format;
+import com.google.android.exoplayer2.MediaItem;
+import com.google.android.exoplayer2.PlaybackException;
+import com.google.android.exoplayer2.Player;
+import com.google.android.exoplayer2.Tracks;
+import com.google.android.exoplayer2.source.MediaSource;
+import com.google.android.exoplayer2.source.ProgressiveMediaSource;
+import com.google.android.exoplayer2.source.hls.HlsMediaSource;
+import com.google.android.exoplayer2.trackselection.DefaultTrackSelector;
+import com.google.android.exoplayer2.trackselection.TrackSelectionOverride;
+import com.google.android.exoplayer2.upstream.DefaultHttpDataSource;
+import com.google.android.exoplayer2.video.VideoSize;
+
+/**
+ * Bộ phát video bằng ExoPlayer (tự giải mã HLS, không phụ thuộc WebView / trình phát hệ thống của máy cũ).
+ * Hình ảnh vẽ lên một TextureView nằm SAU WebView; WebView để trong suốt nên OSD/thông báo vẫn hiện đè lên video.
+ * Mọi hàm phải gọi từ luồng giao diện (UI thread).
+ *
+ * Chất lượng (quality):
+ *  - "auto": ExoPlayer tự chọn theo băng thông, bị giới hạn theo kích thước màn hình TV (hành vi mặc định cũ).
+ *  - "best": luôn chọn luồng độ phân giải cao nhất mà máy giải mã được (bỏ qua giới hạn theo màn hình).
+ *  - "1080", "720", "480", "360"...: chọn luồng cao nhất không vượt quá chiều cao này (bỏ qua giới hạn theo màn hình);
+ *    không có luồng nào thấp hơn thì lấy luồng thấp nhất.
+ */
+final class VideoPlayer {
+
+    interface Listener {
+        /** type: "playing" | "waiting" | "error" | "fatal" (không khởi tạo được ExoPlayer) | "size" (detail = "1920x1080"). */
+        void onVideoEvent(String type, String detail);
+    }
+
+    private final Context ctx;
+    private final TextureView view;
+    private final String userAgent;
+    private final Listener listener;
+
+    private ExoPlayer player;
+    private DefaultTrackSelector selector;
+    private boolean active = false;
+    private String quality = "auto";
+    private int capH = 0;
+
+    VideoPlayer(Context ctx, TextureView view, String userAgent, Listener listener) {
+        this.ctx = ctx;
+        this.view = view;
+        this.userAgent = userAgent;
+        this.listener = listener;
+    }
+
+    private void ensurePlayer() {
+        if (player != null) return;
+        selector = new DefaultTrackSelector(ctx);
+        player = new ExoPlayer.Builder(ctx).setTrackSelector(selector).build();
+        player.setVideoTextureView(view);
+        player.addListener(new Player.Listener() {
+            @Override
+            public void onPlaybackStateChanged(int state) {
+                if (!active) return;
+                if (state == Player.STATE_READY) {
+                    listener.onVideoEvent("playing", "");
+                } else if (state == Player.STATE_BUFFERING) {
+                    listener.onVideoEvent("waiting", "");
+                }
+            }
+
+            @Override
+            public void onPlayerError(PlaybackException error) {
+                if (!active) return;
+                listener.onVideoEvent("error", describe(error));
+            }
+
+            @Override
+            public void onTracksChanged(Tracks tracks) {
+                if (!active) return;
+                try {
+                    applyOverride(tracks, false);
+                } catch (Throwable ignored) {
+                }
+            }
+
+            @Override
+            public void onVideoSizeChanged(VideoSize size) {
+                if (!active || size == null || size.width <= 0 || size.height <= 0) return;
+                listener.onVideoEvent("size", size.width + "x" + size.height);
+            }
+        });
+    }
+
+    private static String describe(PlaybackException e) {
+        String s = e.getErrorCodeName();
+        Throwable c = e.getCause();
+        if (c != null) {
+            s += ": " + c.getClass().getSimpleName();
+            String m = c.getMessage();
+            if (m != null && m.length() > 0) s += " " + m;
+        }
+        return s.length() > 110 ? s.substring(0, 110) : s;
+    }
+
+    private static boolean isProgressive(String url) {
+        String u = url.toLowerCase(java.util.Locale.ROOT);
+        int q = u.indexOf('?');
+        if (q >= 0) u = u.substring(0, q);
+        return u.endsWith(".mp4") || u.endsWith(".mkv") || u.endsWith(".webm") || u.endsWith(".mp3")
+                || u.endsWith(".aac") || u.endsWith(".flv") || u.endsWith(".avi");
+    }
+
+    private static String normalize(String q) {
+        if (q == null) return "auto";
+        q = q.trim();
+        if ("best".equals(q)) return "best";
+        if (q.matches("\\d{3,4}")) return q;
+        return "auto";
+    }
+
+    /** Đặt lại tham số chọn luồng theo chế độ chất lượng hiện tại (xóa lựa chọn luồng cũ). */
+    private void applyParams() {
+        DefaultTrackSelector.Parameters.Builder b = selector.buildUponParameters();
+        b.clearOverridesOfType(C.TRACK_TYPE_VIDEO);
+        if ("auto".equals(quality)) {
+            // như trước đây: tự động theo băng thông, không vượt kích thước màn hình TV
+            b.setViewportSizeToPhysicalDisplaySize(ctx, true);
+            b.setMaxVideoSize(Integer.MAX_VALUE, capH > 0 ? capH : Integer.MAX_VALUE);
+        } else {
+            // chọn tay: bỏ mọi giới hạn theo màn hình, việc chọn luồng do applyOverride làm
+            b.setViewportSize(Integer.MAX_VALUE, Integer.MAX_VALUE, true);
+            b.setMaxVideoSize(Integer.MAX_VALUE, Integer.MAX_VALUE);
+        }
+        selector.setParameters(b.build());
+    }
+
+    /** Chế độ chọn tay: ép dùng đúng một luồng video (cao nhất không vượt mục tiêu). Gọi lại nhiều lần vẫn an toàn. */
+    private void applyOverride(Tracks tracks, boolean force) {
+        if (player == null || selector == null || tracks == null || "auto".equals(quality)) return;
+        int target = "best".equals(quality) ? Integer.MAX_VALUE : Integer.parseInt(quality);
+        java.util.List<Tracks.Group> groups = tracks.getGroups();
+        for (int gi = 0; gi < groups.size(); gi++) {
+            Tracks.Group g = groups.get(gi);
+            if (g.getType() != C.TRACK_TYPE_VIDEO || g.length < 2) continue;
+            boolean anySupported = false;
+            for (int i = 0; i < g.length; i++) if (g.isTrackSupported(i)) anySupported = true;
+            int best = -1, bestKey = -1, lowest = -1, lowKey = Integer.MAX_VALUE;
+            for (int i = 0; i < g.length; i++) {
+                if (anySupported && !g.isTrackSupported(i)) continue;
+                Format f = g.getTrackFormat(i);
+                // Link không ghi độ phân giải thì ước lượng theo băng thông (cùng cách tính với phía WebView)
+                int key = f.height > 0 ? f.height : (f.bitrate > 0 ? f.bitrate / 3500 : 0);
+                if (key < lowKey) {
+                    lowKey = key;
+                    lowest = i;
+                }
+                if (key <= target && (best < 0 || key > bestKey
+                        || (key == bestKey && f.bitrate > g.getTrackFormat(best).bitrate))) {
+                    best = i;
+                    bestKey = key;
+                }
+            }
+            int chosen = best >= 0 ? best : lowest;
+            if (chosen < 0) return;
+            if (!force && g.isTrackSelected(chosen)) {
+                int n = 0;
+                for (int i = 0; i < g.length; i++) if (g.isTrackSelected(i)) n++;
+                if (n == 1) return; // đã đúng luồng này rồi, không đặt lại (tránh lặp vô hạn)
+            }
+            DefaultTrackSelector.Parameters.Builder b = selector.buildUponParameters();
+            b.clearOverridesOfType(C.TRACK_TYPE_VIDEO);
+            b.setOverrideForType(new TrackSelectionOverride(g.getMediaTrackGroup(), chosen));
+            selector.setParameters(b.build());
+            return;
+        }
+    }
+
+    /** Phát url. maxHeight > 0: giới hạn chiều cao ở chế độ "auto". quality: xem mô tả đầu lớp. */
+    void play(String url, int maxHeight, String q) {
+        try {
+            ensurePlayer();
+            active = true;
+            capH = maxHeight;
+            quality = normalize(q);
+            applyParams();
+            DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory()
+                    .setUserAgent(userAgent)
+                    .setAllowCrossProtocolRedirects(true)
+                    .setConnectTimeoutMs(10000)
+                    .setReadTimeoutMs(10000);
+            MediaItem item = MediaItem.fromUri(url);
+            MediaSource src = isProgressive(url)
+                    ? new ProgressiveMediaSource.Factory(http).createMediaSource(item)
+                    : new HlsMediaSource.Factory(http).createMediaSource(item);
+            view.setVisibility(View.VISIBLE);
+            player.setMediaSource(src);
+            player.prepare();
+            player.setPlayWhenReady(true);
+        } catch (Throwable t) {
+            active = false;
+            listener.onVideoEvent("fatal", t.getClass().getSimpleName() + ": " + t.getMessage());
+        }
+    }
+
+    /** Đổi chất lượng ngay khi đang phát (không tải lại kênh). */
+    void setQuality(String q, int maxHeight) {
+        quality = normalize(q);
+        capH = maxHeight;
+        if (player == null || selector == null) return;
+        try {
+            applyParams();
+            if (active && !"auto".equals(quality)) applyOverride(player.getCurrentTracks(), true);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    void stop() {
+        active = false;
+        try {
+            if (player != null) {
+                player.stop();
+                player.clearMediaItems();
+            }
+        } catch (Throwable ignored) {
+        }
+        view.setVisibility(View.GONE);
+    }
+
+    void pause() {
+        try {
+            if (player != null && active) player.setPlayWhenReady(false);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    void resume() {
+        try {
+            if (player != null && active) player.setPlayWhenReady(true);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    void release() {
+        active = false;
+        try {
+            if (player != null) player.release();
+        } catch (Throwable ignored) {
+        }
+        player = null;
+    }
+}
