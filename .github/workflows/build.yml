@@ -1,22 +1,45 @@
 name: Build APK
+
 on:
   push:
+    branches: [ main, master ]
   workflow_dispatch:
+
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
+          java-version: '17'
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.7
-      - run: gradle assembleDebug --no-daemon
-      - uses: actions/upload-artifact@v4
+
+      - name: Build debug APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Đổi tên APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk BanMoi.apk
+
+      - name: Lưu APK vào Artifacts
+        uses: actions/upload-artifact@v4
         with:
-          name: VTVGrid-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: BanMoi-apk
+          path: BanMoi.apk
+
+      - name: Đăng APK lên mục Releases (bản mới nhất)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Bản mới nhất
+          files: BanMoi.apk
+          prerelease: false
 
