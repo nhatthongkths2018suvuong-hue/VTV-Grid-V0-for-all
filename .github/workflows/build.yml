@@ -23,23 +23,23 @@ jobs:
         with:
           gradle-version: 8.7
 
-      - name: Build debug APK
-        run: gradle assembleDebug --no-daemon
+      - name: Build APK
+        run: gradle assembleRelease --no-daemon
 
       - name: Đổi tên APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk BanMoi.apk
+        run: cp app/build/outputs/apk/release/app-release.apk VTV-TV.apk
 
       - name: Lưu APK vào Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: BanMoi-apk
-          path: BanMoi.apk
+          name: VTV-TV-apk
+          path: VTV-TV.apk
 
       - name: Đăng APK lên mục Releases (bản mới nhất)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
           name: Bản mới nhất
-          files: BanMoi.apk
+          files: VTV-TV.apk
           prerelease: false
 
