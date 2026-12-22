@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1280, user-scalable=no">
+<title>VTV TV</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="gridView">
+  <div id="wall"></div>
+  <div id="shade"></div>
+  <div id="clockbar">
+    <div id="clock">
+      <div id="time">--:--</div>
+      <div id="days">
+        <div id="date">Dương lịch: --/--/----</div>
+        <div id="lunar"></div>
+      </div>
+    </div>
+  </div>
+  <div id="chanRow" class="row"></div>
+</div>
+<div id="playerView" style="display:none">
+  <video id="video" autoplay></video>
+  <div id="osd"></div>
+  <div id="msg"></div>
+  <div id="ctl"><button id="bPrev">&#9664; Kênh trước</button><button id="bList">&#9776; Danh sách</button><button id="bNext">Kênh sau &#9654;</button><button id="bPlayer">Trình phát: ExoPlayer</button><button id="bQual">Chất lượng: Tự động</button></div>
+</div>
+<div id="numOsd"></div>
+<script src="app.js"></script>
+</body>
+</html>
