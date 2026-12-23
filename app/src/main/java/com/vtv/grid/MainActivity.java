@@ -77,6 +77,7 @@ public class MainActivity extends Activity {
         s.setUseWideViewPort(true);
         s.setLoadWithOverviewMode(true);
         s.setSupportZoom(false);
+        s.setTextZoom(100); // không để cỡ chữ hệ thống làm vỡ khung 1280x720
         webUa = s.getUserAgentString();
 
         // Bộ phát ExoPlayer (nếu thư viện có trong APK); không có thì trang web tự quay về thẻ <video>
